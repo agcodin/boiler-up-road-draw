@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Who fills other people's arenas?</title>
+<style>
+:root{--bg:#fff;--ink:#191919;--ink2:#666;--grid:#e6e6e6;--other:#b5b5b5;--peer:#2a78d6;--focus:#eb6834}
+@media (prefers-color-scheme:dark){:root{--bg:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#333;--other:#5c5c5c;--peer:#3987e5;--focus:#d95926}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:24px 16px}
+h1{font-size:30px;margin:0 0 4px}h2{font-size:18px;margin:32px 0 6px}
+p{margin:6px 0}.sub{color:var(--ink2)}
+#banner{display:none;border:3px solid var(--focus);padding:8px;font-weight:700;margin-bottom:16px}
+.controls{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0 4px}
+select,button{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--ink2);border-radius:6px;padding:4px 8px}
+.key span{margin-right:14px;white-space:nowrap}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+svg{width:100%;height:auto;display:block;overflow:visible}
+svg text{fill:var(--ink2);font-size:12px}svg text.lab{fill:var(--ink);font-weight:600}
+.grid{stroke:var(--grid)}.zero{stroke:var(--ink2);stroke-dasharray:3 3}
+.pt{stroke:var(--bg);stroke-width:2;cursor:pointer}.pt.sel{stroke:var(--ink)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:24px}@media(max-width:700px){.pair{grid-template-columns:1fr}}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+td,th{border-bottom:1px solid var(--grid);padding:4px 8px;text-align:right}td:first-child,th:first-child{text-align:left}
+#tip{position:fixed;display:none;pointer-events:none;background:var(--bg);border:1px solid var(--ink2);border-radius:6px;padding:6px 9px;font-size:13px;max-width:240px}
+</style>
+</head>
+<body>
+<main>
+<div id="banner">SYNTHETIC TEST DATA. Every number and school pattern on this page is made up.</div>
+<h1>Who fills other people's arenas?</h1>
+<p class="sub">Road draw is how much bigger a host's crowd is than usual when a given team visits.</p>
+<div id="story"></div>
+
+<div class="controls">
+  <label>Season <select id="season"></select></label>
+  <button id="play">Play seasons</button>
+  <label>Team <select id="team"></select></label>
+  <span class="key"><span><i class="dot" style="background:var(--focus)"></i>Purdue</span><span><i class="dot" style="background:var(--peer)"></i>Purdue's conference that season</span><span><i class="dot" style="background:var(--other)"></i>Everyone else</span></span>
+</div>
+<svg id="scatter" viewBox="0 0 940 460" role="img" aria-label="Home crowd against road draw"></svg>
+
+<h2 id="teamTitle"></h2>
+<div class="pair">
+  <div><p class="sub">Median home crowd by season</p><svg id="homeLine" viewBox="0 0 450 220"></svg></div>
+  <div><p class="sub">Road draw by season, with 90% interval</p><svg id="roadLine" viewBox="0 0 450 220"></svg></div>
+</div>
+
+<h2 id="visitTitle"></h2>
+<table id="visits"></table>
+
+<h2>How this was measured</h2>
+<p class="sub" id="method"></p>
+<details><summary>Show the selected season as a table</summary><table id="all"></table></details>
+</main>
+<div id="tip"></div>
+<script>
+const D = /*DATA*/null;
+const $ = id => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const seasons = D.counts.seasons;
+const label = s => `${s-1}-${String(s).slice(2)}`;
+const name = id => D.names[id];
+const fmt = n => n.toLocaleString("en-US");
+const sign = n => (n>0?"+":"")+n+"%";
+let season = seasons[seasons.length-1];
+let team = D.focus;
+let timer = null;
+
+function el(parent, tag, attrs, text){
+  const n = document.createElementNS(NS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (text !== undefined) n.textContent = text;
+  parent.appendChild(n);
+  return n;
+}
+function tip(node, text){
+  node.addEventListener("mousemove", e => {
+    const t = $("tip"); t.textContent = text; t.style.display = "block";
+    t.style.left = Math.min(e.clientX+12, innerWidth-250)+"px"; t.style.top = (e.clientY+12)+"px";
+  });
+  node.addEventListener("mouseleave", () => $("tip").style.display = "none");
+}
+const color = r => r.id===D.focus ? "var(--focus)" : r.peer ? "var(--peer)" : "var(--other)";
+const lin = (d0,d1,r0,r1) => v => r0 + (v-d0)/(d1-d0 || 1)*(r1-r0);
+const describe = r => `${name(r.id)}, ${label(r.s)}. Home median ${fmt(r.home)}. Road draw ${sign(r.lift)} over ${r.nr} games.`;
+
+// Fixed axes across seasons so that movement between years is real movement.
+const maxHome = Math.max(...D.rows.map(r=>r.home));
+const minHome = Math.max(50, Math.min(...D.rows.map(r=>r.home)));
+const lifts = D.rows.map(r=>r.lift).sort((a,b)=>a-b);
+const yLo = Math.min(-20, lifts[Math.floor(lifts.length*0.01)]);
+const yHi = Math.max(40, lifts[lifts.length-1]);
+
+function scatter(){
+  const s = $("scatter"); s.replaceChildren();
+  const x = lin(Math.log(minHome), Math.log(maxHome*1.15), 56, 925);
+  const y = lin(yLo, yHi, 415, 14);
+  [100,200,500,1000,2000,5000,10000,20000].filter(v=>v>=minHome && v<=maxHome*1.15).forEach(v=>{
+    el(s,"line",{x1:x(Math.log(v)),x2:x(Math.log(v)),y1:14,y2:415,class:"grid"});
+    el(s,"text",{x:x(Math.log(v)),y:432,"text-anchor":"middle"},fmt(v));
+  });
+  const step = (yHi-yLo) > 150 ? 50 : 20;
+  for (let v=Math.ceil(yLo/step)*step; v<=yHi; v+=step){
+    el(s,"line",{x1:56,x2:925,y1:y(v),y2:y(v),class:v===0?"zero":"grid"});
+    el(s,"text",{x:50,y:y(v)+4,"text-anchor":"end"},sign(v));
+  }
+  el(s,"text",{x:490,y:452,"text-anchor":"middle"},"Median home crowd (log scale)");
+  el(s,"text",{x:56,y:10},"Road draw");
+  const rows = D.rows.filter(r=>r.s===season)
+    .sort((a,b)=>(a.id===D.focus)-(b.id===D.focus) || a.peer-b.peer);
+  const named = new Set([...rows].sort((a,b)=>b.lift-a.lift).slice(0,5).map(r=>r.id));
+  named.add(D.focus); named.add(team);
+  rows.forEach(r=>{
+    const cx = x(Math.log(Math.max(r.home,minHome))), cy = y(Math.max(r.lift,yLo));
+    const c = el(s,"circle",{cx,cy,r:r.id===D.focus||r.id===team?7:5,fill:color(r),class:r.id===team?"pt sel":"pt"});
+    tip(c, describe(r));
+    c.addEventListener("click",()=>{team=r.id;draw()});
+  });
+  // Push a label down when it would print over one already placed.
+  const placed = [];
+  rows.filter(r=>named.has(r.id)).sort((a,b)=>b.lift-a.lift).forEach(r=>{
+    const cx = x(Math.log(Math.max(r.home,minHome)));
+    let ly = y(Math.max(r.lift,yLo))+4;
+    while (placed.some(p=>Math.abs(p.x-cx)<130 && Math.abs(p.y-ly)<14)) ly += 14;
+    placed.push({x:cx,y:ly});
+    el(s,"text",{x:cx+(cx>820?-9:9),y:ly,class:"lab","text-anchor":cx>820?"end":"start"},name(r.id));
+  });
+}
+
+function line(svgId, rows, key, withBand, show){
+  const s = $(svgId); s.replaceChildren();
+  if (!rows.length){ el(s,"text",{x:10,y:30},"Not enough games to score this team."); return; }
+  const vals = rows.flatMap(r=>withBand?[r.lo,r.hi,0]:[r[key],0]);
+  const lo = Math.min(...vals), hi = Math.max(...vals)*1.05 || 1;
+  const x = lin(seasons[0], seasons[seasons.length-1], 52, 436);
+  const y = lin(lo, hi, 190, 10);
+  [lo,0,(lo+hi)/2,hi].forEach(v=>{
+    el(s,"line",{x1:52,x2:436,y1:y(v),y2:y(v),class:v===0?"zero":"grid"});
+    el(s,"text",{x:46,y:y(v)+4,"text-anchor":"end"},show(Math.round(v)));
+  });
+  const every = Math.ceil(seasons.length/6);
+  seasons.forEach((v,i)=>{ if(i%every===0) el(s,"text",{x:x(v),y:210,"text-anchor":"middle"},label(v)); });
+  const c = team===D.focus ? "var(--focus)" : "var(--peer)";
+  rows.forEach((r,i)=>{
+    const prev = rows[i-1];
+    if (prev && r.s-prev.s===1)
+      el(s,"line",{x1:x(prev.s),y1:y(prev[key]),x2:x(r.s),y2:y(r[key]),stroke:c,"stroke-width":2});
+    if (withBand) el(s,"line",{x1:x(r.s),x2:x(r.s),y1:y(r.lo),y2:y(r.hi),stroke:c,"stroke-width":6,opacity:.25});
+    tip(el(s,"circle",{cx:x(r.s),cy:y(r[key]),r:4,fill:c,class:"pt"}), describe(r));
+  });
+}
+
+function table(id, head, body){
+  const t = $(id); t.replaceChildren();
+  [head, ...body].forEach((cells,i)=>{
+    const tr = t.insertRow();
+    cells.forEach(v=>{ const c = document.createElement(i?"td":"th"); c.textContent = v; tr.appendChild(c); });
+  });
+}
+
+function draw(){
+  $("season").value = season; $("team").value = team;
+  scatter();
+  const mine = D.rows.filter(r=>r.id===team).sort((a,b)=>a.s-b.s);
+  $("teamTitle").textContent = `${name(team)} over time`;
+  line("homeLine", mine, "home", false, fmt);
+  line("roadLine", mine, "lift", true, sign);
+  const v = D.visits.filter(g=>g.s===season).sort((a,b)=>(b.crowd-b.usual)-(a.crowd-a.usual));
+  $("visitTitle").textContent = `Who moved the Purdue crowd in ${label(season)}`;
+  table("visits", ["Visitor","Date","Crowd","Usual","Difference"],
+    v.map(g=>[g.who,g.day,fmt(g.crowd),fmt(g.usual),(g.crowd>g.usual?"+":"")+fmt(g.crowd-g.usual)]));
+  table("all", ["Team","Home median","Road draw","Interval","Road games"],
+    D.rows.filter(r=>r.s===season).sort((a,b)=>b.lift-a.lift)
+      .map(r=>[name(r.id),fmt(r.home),sign(r.lift),`${sign(r.lo)} to ${sign(r.hi)}`,r.nr]));
+}
+
+if (D.synthetic) $("banner").style.display = "block";
+D.story.forEach(t=>{ const p=document.createElement("p"); p.textContent=t; $("story").appendChild(p); });
+seasons.forEach(s=>$("season").add(new Option(label(s), s)));
+Object.entries(D.names).sort((a,b)=>a[1].localeCompare(b[1])).forEach(([id,n])=>$("team").add(new Option(n,id)));
+$("season").onchange = e => { season = +e.target.value; draw(); };
+$("team").onchange = e => { team = +e.target.value; draw(); };
+$("play").onclick = () => {
+  if (timer){ clearInterval(timer); timer=null; $("play").textContent="Play seasons"; return; }
+  let i = 0; $("play").textContent="Stop";
+  season = seasons[0]; draw();
+  timer = setInterval(()=>{ if(++i>=seasons.length){ $("play").onclick(); return; } season=seasons[i]; draw(); }, 1200);
+};
+$("method").textContent = `Source is the NCAA women's basketball data set provided for the challenge, which comes from ESPN through SportsDataverse. Only completed regular season games with a reported crowd at a non-neutral site are used (${fmt(D.counts.games)} games). A crowd is compared with the median of that host's other home crowds in the same season, and weekend games are corrected for the usual weekend bump. A team's road draw is the median of those ratios across its road games. Seasons ending in 2021 are left out because crowds were limited. Before the 2019-20 season fewer than a third of games list a crowd, so those early seasons are less reliable. Reported attendance can be rough, and promotions or doubleheaders can inflate single games, so the page shows medians and intervals. The road draw describes what happened and does not prove that the visitor caused it.`;
+draw();
+</script>
+</body>
+</html>
